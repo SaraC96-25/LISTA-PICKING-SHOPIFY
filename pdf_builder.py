@@ -1,37 +1,60 @@
 import io
 import re
+from typing import Any, Dict, Tuple
+
 import numpy as np
 import pandas as pd
 
-from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from reportlab.lib import colors
 from reportlab.pdfbase.pdfmetrics import stringWidth
 
 
-PAGE_W, PAGE_H = landscape(A4)
+PAGE_W, PAGE_H = A4  # A4 portrait
 
-# ---- Layout "agganciato" al template PNG (A4 landscape) ----
-# Il template di riferimento ha dimensione 1755x1240 px; questa scala mappa in punti.
-TEMPLATE_W_PX = 1755
-SCALE = TEMPLATE_W_PX / PAGE_W  # px per point
 
-def x_pt(px: float) -> float:
-    return px / SCALE
+def first_notna(s: pd.Series):
+    s2 = s.dropna()
+    return s2.iloc[0] if len(s2) else None
 
-def y_pt_from_top(py: float) -> float:
-    return PAGE_H - py / SCALE
 
-def ellipsize(text, font: str, size: float, max_w_pt: float) -> str:
+def parse_money_to_float(x: Any) -> float:
+    """Parse strings like '12,34 EUR' / '€12.34' / numbers into float (EUR)."""
+    if x is None:
+        return 0.0
+    if isinstance(x, (int, float)):
+        return float(x) if not (isinstance(x, float) and np.isnan(x)) else 0.0
+
+    s = str(x).strip()
+    if not s:
+        return 0.0
+
+    s = s.replace("EUR", "").replace("€", "").strip()
+
+    # If it looks like Italian format (comma decimals), convert.
+    if re.search(r"\d+,\d+", s):
+        s = s.replace(".", "").replace(",", ".")
+
+    s = re.sub(r"[^\d\.]", "", s)
+    try:
+        return float(s) if s else 0.0
+    except Exception:
+        return 0.0
+
+
+def ellipsize(text: Any, font: str, size: float, max_w: float) -> str:
     if text is None or (isinstance(text, float) and np.isnan(text)):
         return ""
     s = str(text)
-    if stringWidth(s, font, size) <= max_w_pt:
+    if stringWidth(s, font, size) <= max_w:
         return s
+
     ell = "..."
-    max_w2 = max_w_pt - stringWidth(ell, font, size)
+    max_w2 = max_w - stringWidth(ell, font, size)
     if max_w2 <= 0:
         return ell
+
     lo, hi = 0, len(s)
     while lo < hi:
         mid = (lo + hi) // 2
@@ -39,179 +62,158 @@ def ellipsize(text, font: str, size: float, max_w_pt: float) -> str:
             lo = mid + 1
         else:
             hi = mid
-    cut = max(lo - 1, 0)
-    return s[:cut] + ell
+    return s[: max(lo - 1, 0)] + ell
 
-def first_notna(series: pd.Series):
-    s = series.dropna()
-    return s.iloc[0] if len(s) else None
 
-def fmt_cap(cap):
-    if cap is None or (isinstance(cap, float) and np.isnan(cap)):
-        return ""
-    try:
-        i = int(float(cap))
-        return f"{i:05d}"
-    except Exception:
-        return str(cap)
+# ----------------------------
+# Layout: "come il PDF allegato" (A4 portrait)
+# ----------------------------
+MARGIN_L = 18
+MARGIN_R = 18
+MARGIN_T = 18
+MARGIN_B = 18
 
-def fmt_money(x):
-    if x is None or (isinstance(x, float) and np.isnan(x)):
-        return ""
-    if isinstance(x, (int, float, np.number)):
-        return f"{float(x):.2f}"
-    return str(x)
+HEADER_Y = PAGE_H - 30
+HEADER_LINE_Y = PAGE_H - 48
 
-def parse_money_to_float(x) -> float:
-    if x is None or (isinstance(x, float) and np.isnan(x)):
-        return 0.0
-    s = str(x)
-    s = s.replace("EUR", "").replace("€", "").strip()
-    s = s.replace(".", "").replace(",", ".") if re.search(r"\d+,\d+", s) else s
-    s = re.sub(r"[^\d\.]", "", s)
-    return float(s) if s else 0.0
+# Order band (grey)
+BAND_H = 40
+BAND_GAP_AFTER = 6
 
-# ---- Coordinate in pixel (derivate dal template) ----
-HEADER_TEXT_Y = 153
-HEADER_LINE_Y = 162
+# Item rows
+ITEM_ROW_H = 16
 
-X_L = 153
-X_R = 1600
+# Columns (items)
+X_QTY = MARGIN_L
+X_PRICE = MARGIN_L + 95
+X_DETAIL = MARGIN_L + 185
 
-BLOCK_TOP_START = 193
-BLOCK_H = 193
+# Columns (order details on 2nd line inside band)
+X_NAME = MARGIN_L
+W_NAME = 110
+X_ADDR = MARGIN_L + 115
+W_ADDR = 175
+X_CITY = MARGIN_L + 295
+W_CITY = 75
+X_CAP = MARGIN_L + 375
+W_CAP = 48
+X_COUNTRY = MARGIN_L + 428
+W_COUNTRY = 52
 
-DY_ORDERID = 32
-DY_ROW1 = 67
-DY_TOTPAG = 150
-DY_VEND = 181
+# Right-side block in band
+X_RIGHT_LABEL = PAGE_W * 0.67
+X_RIGHT_VALUE = PAGE_W - MARGIN_R
 
-ITEMS_HEADER_OFFSET = 207
-ITEM_FIRST_OFFSET = 246
-ITEM_STEP = 33
-ORDER_GAP = 18
+# Summary block (bottom-right)
+SUMMARY_LABEL_RIGHT = PAGE_W - 165
+SUMMARY_VALUE_X = PAGE_W - 155
+SUMMARY_Y_ART = 170
+SUMMARY_Y_ORD = 145
+SUMMARY_Y_VAL = 120
+SUMMARY_SAFE_H = 220  # reserved area from bottom for summary
 
-X_ID = 161
-X_NOME = 161
-X_INDIR = 385
-X_CITTA = 527
-X_CAP = 598
-X_PAESE = 670
-
-X_LABELS = 984
-X_PESO_MID = 985
-X_VALS = 1395
-
-X_QTY = 161
-X_PRICE = 385
-X_DETAIL = 670
-
-# Larghezze cella (px)
-W_NOME = (X_INDIR - 20) - X_NOME
-W_INDIR = (X_CITTA - 20) - X_INDIR
-W_CITTA = (X_CAP - 10) - X_CITTA
-W_CAP = (X_PAESE - 10) - X_CAP
-W_PAESE = (X_LABELS - 20) - X_PAESE
-
-W_RIGHT = (X_R - 10) - X_VALS
-W_DETAIL = (X_R - 10) - X_DETAIL
-W_QTY = (X_PRICE - 20) - X_QTY
-W_PRICE = (X_DETAIL - 20) - X_PRICE
-
-# Riepilogo (px)
-SUM_LABEL_RIGHT = 1380
-SUM_VALUE_X = 1395
-SUM_Y_ART = 1032
-SUM_Y_ORD = 1074
-SUM_Y_VAL = 1117
 
 def _draw_header(c: canvas.Canvas, list_no: int, carrier: str, date_str: str):
-    c.setFont("Helvetica-Oblique", 12)
-    c.drawString(x_pt(161), y_pt_from_top(HEADER_TEXT_Y), f"Lista di Picking N°   {list_no}")
-    c.setFont("Helvetica-BoldOblique", 12)
-    c.drawString(x_pt(385), y_pt_from_top(HEADER_TEXT_Y), "-")
-    c.drawString(x_pt(604), y_pt_from_top(HEADER_TEXT_Y), carrier)
-    c.drawRightString(x_pt(X_R), y_pt_from_top(HEADER_TEXT_Y), date_str)
-
-    c.setLineWidth(1)
-    c.setStrokeColor(colors.black)
-    yline = y_pt_from_top(HEADER_LINE_Y)
-    c.line(x_pt(X_L), yline, x_pt(X_R), yline)
-
-def _order_height_px(n_items: int) -> int:
-    return ITEM_FIRST_OFFSET + max(n_items - 1, 0) * ITEM_STEP + ORDER_GAP
-
-def _draw_order_block(c: canvas.Canvas, order_row: dict, items_df: pd.DataFrame, y_top_px: int):
-    # background gray
-    x = x_pt(X_L)
-    y_bottom = y_pt_from_top(y_top_px + BLOCK_H)
-    w = x_pt(X_R - X_L)
-    h = BLOCK_H / SCALE
-    c.setFillColor(colors.HexColor("#bfbfbf"))
-    c.rect(x, y_bottom, w, h, stroke=0, fill=1)
     c.setFillColor(colors.black)
 
-    # order id
-    c.setFont("Helvetica-Bold", 14)
-    c.drawString(x_pt(X_ID), y_pt_from_top(y_top_px + DY_ORDERID), str(order_row.get("ID Ordine Marketplace", "")))
+    # Title line
+    c.setFont("Helvetica-Oblique", 12)
+    c.drawString(MARGIN_L, HEADER_Y, "Lista di Picking N°")
 
-    # row1 fields
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(MARGIN_L + 150, HEADER_Y, str(list_no))
+
+    c.setFont("Helvetica", 12)
+    c.drawString(MARGIN_L + 190, HEADER_Y, "-")
+
+    c.setFont("Helvetica-Bold", 12)
+    c.drawString(MARGIN_L + 220, HEADER_Y, carrier)
+
+    c.setFont("Helvetica-Bold", 12)
+    c.drawRightString(PAGE_W - MARGIN_R, HEADER_Y, date_str)
+
+    c.setLineWidth(1)
+    c.line(MARGIN_L, HEADER_LINE_Y, PAGE_W - MARGIN_R, HEADER_LINE_Y)
+
+
+def _draw_order_band(c: canvas.Canvas, order: Dict[str, Any], y_top: float):
+    """Draw the grey band with order summary. y_top is top edge (points)."""
+    y0 = y_top - BAND_H
+
+    c.setFillColor(colors.HexColor("#BFBFBF"))
+    c.rect(MARGIN_L, y0, PAGE_W - MARGIN_L - MARGIN_R, BAND_H, stroke=0, fill=1)
+    c.setFillColor(colors.black)
+
+    oid = order.get("ID Ordine Marketplace", "")
+    nome = order.get("Nome", "")
+    indirizzo = order.get("Indirizzo", "")
+    citta = order.get("Città", "")
+    cap = order.get("Cap", "")
+    paese = order.get("Paese", "")
+
+    peso = order.get("Total Weight", "")
+    tot_sped = order.get("Totale pagato dal cliente per la spedizione", "")
+    vendite = order.get("Vendite Totali", "")
+
+    # Line 1: order id
     c.setFont("Helvetica-Bold", 10)
-    y1 = y_pt_from_top(y_top_px + DY_ROW1)
+    c.drawString(MARGIN_L + 8, y_top - 14, ellipsize(oid, "Helvetica-Bold", 10, PAGE_W - MARGIN_L - MARGIN_R - 16))
 
-    nome = ellipsize(order_row.get("Nome", ""), "Helvetica-Bold", 10, x_pt(W_NOME))
-    indir = ellipsize(order_row.get("Indirizzo", ""), "Helvetica-Bold", 10, x_pt(W_INDIR))
-    citta = ellipsize(order_row.get("Città", ""), "Helvetica-Bold", 10, x_pt(W_CITTA))
-    cap = ellipsize(fmt_cap(order_row.get("Cap")), "Helvetica-Bold", 10, x_pt(W_CAP))
-    paese = ellipsize(order_row.get("Paese", ""), "Helvetica-Bold", 10, x_pt(W_PAESE))
+    # Line 2: address fields (compact)
+    c.setFont("Helvetica-Bold", 7.6)
+    base_y = y_top - 30
+    c.drawString(X_NAME, base_y, ellipsize(nome, "Helvetica-Bold", 7.6, W_NAME))
+    c.drawString(X_ADDR, base_y, ellipsize(indirizzo, "Helvetica-Bold", 7.6, W_ADDR))
+    c.drawString(X_CITY, base_y, ellipsize(citta, "Helvetica-Bold", 7.6, W_CITY))
+    c.drawString(X_CAP, base_y, ellipsize(cap, "Helvetica-Bold", 7.6, W_CAP))
+    c.drawString(X_COUNTRY, base_y, ellipsize(paese, "Helvetica-Bold", 7.6, W_COUNTRY))
 
-    c.drawString(x_pt(X_NOME), y1, nome)
-    c.drawString(x_pt(X_INDIR), y1, indir)
-    c.drawString(x_pt(X_CITTA), y1, citta)
-    c.drawString(x_pt(X_CAP), y1, cap)
-    c.drawString(x_pt(X_PAESE), y1, paese)
+    # Right stacked labels + values
+    label_font = 6.6
+    value_font = 6.8
 
-    # peso label + value
-    c.setFont("Helvetica", 10)
-    c.drawString(x_pt(X_PESO_MID), y1, "Peso")
+    labels = [
+        ("Peso", peso),
+        ("Totale pagato dal cliente per la spedizione", tot_sped),
+        ("Vendite Totali", vendite),
+    ]
 
-    c.setFont("Helvetica-Bold", 10)
-    peso = fmt_money(order_row.get("Total Weight"))
-    c.drawString(x_pt(X_VALS), y1, ellipsize(peso, "Helvetica-Bold", 10, x_pt(W_RIGHT)))
+    # 3 lines inside the band
+    y_lines = [y_top - 16, y_top - 26, y_top - 36]
 
-    # right labels
-    c.setFont("Helvetica", 10)
-    c.drawString(x_pt(X_LABELS), y_pt_from_top(y_top_px + DY_TOTPAG), "Totale pagato dal cliente per la spedizione")
-    c.drawString(x_pt(X_LABELS), y_pt_from_top(y_top_px + DY_VEND), "Vendite Totali")
+    for (lab, val), yy in zip(labels, y_lines):
+        c.setFont("Helvetica", label_font)
+        c.drawString(X_RIGHT_LABEL, yy, ellipsize(lab, "Helvetica", label_font, X_RIGHT_VALUE - X_RIGHT_LABEL - 60))
+        c.setFont("Helvetica-Bold", value_font)
+        c.drawRightString(X_RIGHT_VALUE, yy, ellipsize(val, "Helvetica-Bold", value_font, 58))
 
-    # right values
-    c.setFont("Helvetica-Bold", 10)
-    ship = fmt_money(order_row.get("Totale pagato dal cliente per la spedizione"))
-    vend = str(order_row.get("Vendite Totali") or "")
-    c.drawString(x_pt(X_VALS), y_pt_from_top(y_top_px + DY_TOTPAG), ellipsize(ship, "Helvetica-Bold", 10, x_pt(W_RIGHT)))
-    c.drawString(x_pt(X_VALS), y_pt_from_top(y_top_px + DY_VEND), ellipsize(vend, "Helvetica-Bold", 10, x_pt(W_RIGHT)))
 
-    # items header
-    c.setFont("Helvetica", 10)
-    yh = y_pt_from_top(y_top_px + ITEMS_HEADER_OFFSET)
-    c.drawString(x_pt(X_QTY), yh, "Quantità Articolo")
-    c.drawString(x_pt(X_PRICE), yh, "Item Price")
-    c.drawString(x_pt(X_DETAIL), yh, "Dettaglio Articoli")
+def _draw_items(c: canvas.Canvas, items_df: pd.DataFrame, y_start: float) -> float:
+    """Draw item rows starting at y_start (top baseline area). Returns y after items."""
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica", 9)
 
-    # item rows
-    c.setFont("Helvetica", 10)
-    for i, (_, r) in enumerate(items_df.iterrows()):
-        yrow = y_pt_from_top(y_top_px + ITEM_FIRST_OFFSET + i * ITEM_STEP)
+    y = y_start
+    max_detail_w = PAGE_W - MARGIN_R - X_DETAIL
+
+    for _, r in items_df.iterrows():
         qty = int(float(r.get("Quantità Articolo", 0) or 0))
         price = r.get("Item Price", "")
-        desc = str(r.get("Dettaglio Articoli", "") or "")
+        desc = r.get("Dettaglio Articoli", "")
 
-        c.drawString(x_pt(X_QTY), yrow, ellipsize(qty, "Helvetica", 10, x_pt(W_QTY)))
-        c.drawString(x_pt(X_PRICE), yrow, ellipsize(price, "Helvetica", 10, x_pt(W_PRICE)))
-        c.drawString(x_pt(X_DETAIL), yrow, ellipsize(desc, "Helvetica", 10, x_pt(W_DETAIL)))
+        c.drawString(X_QTY, y, ellipsize(qty, "Helvetica", 9, X_PRICE - X_QTY - 10))
+        c.drawString(X_PRICE, y, ellipsize(price, "Helvetica", 9, X_DETAIL - X_PRICE - 10))
+        c.drawString(X_DETAIL, y, ellipsize(desc, "Helvetica", 9, max_detail_w))
 
-def build_picking_pdf(df_items: pd.DataFrame, carrier: str, list_no: int, date_str: str):
-    # Aggrega per ordine (primo valore non vuoto)
+        y -= ITEM_ROW_H
+
+    return y
+
+
+def build_picking_pdf(df_items: pd.DataFrame, carrier: str, list_no: int, date_str: str) -> Tuple[bytes, Dict[str, Any]]:
+    """Build the picking PDF in the new A4 portrait style."""
+
+    # Aggregate one row per order (first non-empty value)
     orders = (df_items.groupby("ID Ordine Marketplace", as_index=False)
               .agg({
                   "Nome": first_notna,
@@ -224,58 +226,61 @@ def build_picking_pdf(df_items: pd.DataFrame, carrier: str, list_no: int, date_s
                   "Vendite Totali": first_notna,
               }))
 
-    total_items = int(df_items["Quantità Articolo"].sum())
+    total_items = int(pd.to_numeric(df_items["Quantità Articolo"], errors="coerce").fillna(0).sum())
     total_orders = int(orders["ID Ordine Marketplace"].nunique())
     total_value = float(orders["Vendite Totali"].apply(parse_money_to_float).sum())
     total_value_str = f"{total_value:,.2f} EUR".replace(",", "X").replace(".", ",").replace("X", ".")
 
-    # Simula l'ordine degli ordini come nel file (prima occorrenza)
+    # Keep original order appearance
     order_ids = list(dict.fromkeys(df_items["ID Ordine Marketplace"].tolist()))
     grouped = df_items.groupby("ID Ordine Marketplace", sort=False)
     orders_map = orders.set_index("ID Ordine Marketplace").to_dict(orient="index")
 
     buf = io.BytesIO()
-    c = canvas.Canvas(buf, pagesize=landscape(A4))
+    c = canvas.Canvas(buf, pagesize=A4)
 
-    _draw_header(c, list_no=list_no, carrier=carrier, date_str=date_str)
-
-    y_top = BLOCK_TOP_START
-    last_y_end = 0
-    Hpx = 1240  # altezza template (px)
-
-    for oid in order_ids:
-        items = grouped.get_group(oid)
-        n = len(items)
-        needed = _order_height_px(n)
-
-        if y_top + needed > Hpx - 40:
-            c.showPage()
-            _draw_header(c, list_no=list_no, carrier=carrier, date_str=date_str)
-            y_top = BLOCK_TOP_START
-
-        order_row = {"ID Ordine Marketplace": oid, **orders_map.get(oid, {})}
-        _draw_order_block(c, order_row, items, int(y_top))
-
-        last_y_end = y_top + needed
-        y_top += needed
-
-    # Se l'ultimo contenuto "mangia" la zona riepilogo, vai a nuova pagina
-    SUMMARY_SAFE_TOP = 980
-    if last_y_end > SUMMARY_SAFE_TOP:
+    def new_page():
         c.showPage()
         _draw_header(c, list_no=list_no, carrier=carrier, date_str=date_str)
 
-    # Riepilogo
-    c.setFillColor(colors.black)
-    c.setFont("Helvetica", 20)
-    c.drawRightString(x_pt(SUM_LABEL_RIGHT), y_pt_from_top(SUM_Y_ART), "Articoli:")
-    c.drawRightString(x_pt(SUM_LABEL_RIGHT), y_pt_from_top(SUM_Y_ORD), "Ordini:")
-    c.drawRightString(x_pt(SUM_LABEL_RIGHT), y_pt_from_top(SUM_Y_VAL), "Valore Totale:")
+    _draw_header(c, list_no=list_no, carrier=carrier, date_str=date_str)
 
-    c.setFont("Helvetica", 12)
-    c.drawString(x_pt(SUM_VALUE_X), y_pt_from_top(SUM_Y_ART), f"{total_items}")
-    c.drawString(x_pt(SUM_VALUE_X), y_pt_from_top(SUM_Y_ORD), f"{total_orders}")
-    c.drawString(x_pt(SUM_VALUE_X), y_pt_from_top(SUM_Y_VAL), total_value_str)
+    y = HEADER_LINE_Y - 14  # start below header line
+
+    for oid in order_ids:
+        items = grouped.get_group(oid)
+        n_items = len(items)
+
+        needed_h = BAND_H + BAND_GAP_AFTER + (n_items * ITEM_ROW_H) + 8
+
+        # keep room for summary on the last page
+        if y - needed_h < (MARGIN_B + SUMMARY_SAFE_H):
+            new_page()
+            y = HEADER_LINE_Y - 14
+
+        order_row = {"ID Ordine Marketplace": oid, **orders_map.get(oid, {})}
+        _draw_order_band(c, order_row, y_top=y)
+        y = y - BAND_H - BAND_GAP_AFTER
+
+        y = _draw_items(c, items, y_start=y - 2)
+        y -= 6
+
+    # Ensure summary fits; otherwise new page
+    if y < (MARGIN_B + SUMMARY_SAFE_H):
+        new_page()
+
+    # Summary block
+    c.setFillColor(colors.black)
+
+    c.setFont("Helvetica", 16)
+    c.drawRightString(SUMMARY_LABEL_RIGHT, SUMMARY_Y_ART, "Articoli:")
+    c.drawRightString(SUMMARY_LABEL_RIGHT, SUMMARY_Y_ORD, "Ordini:")
+    c.drawRightString(SUMMARY_LABEL_RIGHT, SUMMARY_Y_VAL, "Valore Totale:")
+
+    c.setFont("Helvetica", 10)
+    c.drawString(SUMMARY_VALUE_X, SUMMARY_Y_ART, f"{total_items}")
+    c.drawString(SUMMARY_VALUE_X, SUMMARY_Y_ORD, f"{total_orders}")
+    c.drawString(SUMMARY_VALUE_X, SUMMARY_Y_VAL, total_value_str)
 
     c.save()
 
